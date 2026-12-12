@@ -23,3 +23,11 @@ cd ProxyToggle
 
 Приложение скопируется в `/Applications` и запустится. Если macOS попросит пароль администратора при
 первом переключении — это `networksetup`, которому нужны права на изменение настроек сети.
+
+Автозапуск при входе можно включить и из терминала:
+
+```bash
+/Applications/ProxyToggle.app/Contents/MacOS/ProxyToggle --enable-login-item
+```
+
+(`--disable-login-item` — выключить.)

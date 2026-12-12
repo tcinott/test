@@ -365,6 +365,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
+// Управление автозапуском из терминала:
+//   /Applications/ProxyToggle.app/Contents/MacOS/ProxyToggle --enable-login-item | --disable-login-item
+if #available(macOS 13.0, *) {
+    let args = CommandLine.arguments
+    if args.contains("--enable-login-item") || args.contains("--disable-login-item") {
+        do {
+            if args.contains("--enable-login-item") { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            print("Автозапуск: \(SMAppService.mainApp.status == .enabled ? "включён" : "выключен")")
+            exit(0)
+        } catch {
+            print("Ошибка: \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
