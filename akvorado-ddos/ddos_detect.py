@@ -15,6 +15,13 @@ ddos_detect.py — детектор DDoS-аномалий по флоу из Akv
      Состояние между запусками хранится в JSON-файле.
 
 Нужен только Python 3.8+ (стандартная библиотека).
+
+Как запускать: положите скрипт в любую папку, рядом создайте ddos_detect.conf
+(образец — ddos_detect.conf.example) и добавьте в crontab (crontab -e):
+
+  * * * * * /usr/bin/python3 /путь/к/ddos_detect.py >> /путь/к/ddos_detect.log 2>&1
+
+Конфиг и файл состояния по умолчанию лежат рядом со скриптом.
 """
 
 import argparse
@@ -424,9 +431,10 @@ def process(args, rows, state, notifier, now):
 def report(args):
     rows = query_candidates(args, floor_bps=1.0, floor_pps=1.0, limit=args.top)
     if not rows:
-        print("Нет данных за окно. Проверьте --where (InIfBoundary размечен в Akvorado?), "
-              "--table и что флоу поступают.")
+        print("Нет данных за окно. Проверьте where в конфиге (размечен ли InIfBoundary "
+              "в Akvorado?), table и что флоу поступают.")
         return 0
+    print("Конфиг: %s" % (args.config or "не найден, значения по умолчанию"))
     print("Окно %d с, сдвиг %d с, норма — p95 поминутных значений за %s до окна\n" % (
         args.window, args.lag, fmt_duration(args.baseline)))
     print("%-39s %15s %15s %6s %13s %13s %6s %7s %6s  %s" % (
@@ -446,22 +454,63 @@ def report(args):
 
 
 # ---------------------------------------------------------------------------
-# Аргументы и запуск
+# Настройки: конфиг-файл + командная строка
 # ---------------------------------------------------------------------------
-class _Parser(argparse.ArgumentParser):
-    def convert_arg_line_to_args(self, line):
-        # В файле параметров: один параметр на строку, пустые строки и # игнорируются.
-        line = line.strip()
-        return [] if not line or line.startswith("#") else [line]
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+DEFAULT_CONFIG = os.path.join(SCRIPT_DIR, "ddos_detect.conf")
+
+_TRUE = {"1", "true", "yes", "on", "да"}
+_FALSE = {"0", "false", "no", "off", "нет", ""}
+
+
+def read_config(path):
+    """Файл вида «ключ = значение»; строки, начинающиеся с #, — комментарии."""
+    values = {}
+    with open(path, encoding="utf-8") as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if "=" not in line:
+                raise ValueError("строка %d: ожидается «ключ = значение»" % n)
+            key, value = (part.strip() for part in line.split("=", 1))
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            values[key.lower().replace("-", "_")] = (value, n)
+    return values
+
+
+def apply_config(parser, path):
+    """Значения из конфига становятся умолчаниями, командная строка их перекрывает."""
+    try:
+        values = read_config(path)
+    except (OSError, ValueError) as e:
+        parser.error("конфиг %s: %s" % (path, e))
+    actions = {a.dest: a for a in parser._actions if a.dest not in ("help", "config")}
+    defaults = {}
+    for key, (value, n) in values.items():
+        action = actions.get(key)
+        if action is None:
+            parser.error("конфиг %s, строка %d: неизвестный параметр «%s»" % (path, n, key))
+        if isinstance(action, argparse._StoreTrueAction):
+            if value.lower() not in _TRUE | _FALSE:
+                parser.error("конфиг %s, строка %d: для «%s» нужно yes или no" % (path, n, key))
+            defaults[key] = value.lower() in _TRUE
+        elif isinstance(action, argparse._AppendAction):
+            defaults[key] = [value]
+        else:
+            defaults[key] = value  # строку argparse сам приведёт к нужному типу
+    parser.set_defaults(**defaults)
 
 
 def parse_args(argv=None):
     env = os.environ.get
-    p = _Parser(
+    p = argparse.ArgumentParser(
         description="Детектор DDoS-аномалий по данным Akvorado в ClickHouse.",
-        fromfile_prefix_chars="@",
-        epilog="Параметры можно сложить в файл (по одному на строку, вида --min-bps=200M) "
-               "и передать как @/путь/к/файлу. Скорости принимают суффиксы k, M, G, T.")
+        epilog="Настройки читаются из ddos_detect.conf рядом со скриптом (или из --config), "
+               "ключи — имена параметров без «--», например min_bps = 200M. Командная строка "
+               "главнее конфига. Скорости принимают суффиксы k, M, G, T.")
+    p.add_argument("--config", help="файл настроек, по умолчанию %s" % DEFAULT_CONFIG)
 
     g = p.add_argument_group("ClickHouse")
     g.add_argument("--ch-url", default=env("CH_URL", "http://127.0.0.1:8123"),
@@ -497,8 +546,8 @@ def parse_args(argv=None):
     g.add_argument("--limit", type=int, default=50, help="сколько кандидатов проверять за запуск")
 
     g = p.add_argument_group("Инциденты и уведомления")
-    g.add_argument("--state-file", default=env("DDOS_STATE_FILE", "/var/lib/ddos-detect/state.json"),
-                   help="файл состояния (env DDOS_STATE_FILE), по умолчанию %(default)s")
+    g.add_argument("--state-file", default=env("DDOS_STATE_FILE", "ddos_detect.state.json"),
+                   help="файл состояния; относительный путь — от папки скрипта (%(default)s)")
     g.add_argument("--clear-after", type=int, default=300,
                    help="через сколько секунд без аномалии считать атаку закончившейся (%(default)s)")
     g.add_argument("--renotify", type=int, default=900,
@@ -518,8 +567,23 @@ def parse_args(argv=None):
                    help="ничего не отправлять и не сохранять состояние, только лог")
     g.add_argument("-v", "--verbose", action="store_true", help="подробный лог")
 
+    # Сначала узнаём, какой конфиг читать, потом разбираем всё остальное.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--config")
+    config = pre.parse_known_args(argv)[0].config
+    if config is None and os.path.exists(DEFAULT_CONFIG):
+        config = DEFAULT_CONFIG
+    if config is not None:
+        apply_config(p, config)
+
     args = p.parse_args(argv)
-    args.exclude_nets = parse_networks(args.exclude)
+    args.config = config
+    if not os.path.isabs(args.state_file):
+        args.state_file = os.path.join(SCRIPT_DIR, args.state_file)
+    try:
+        args.exclude_nets = parse_networks(args.exclude)
+    except ValueError as e:
+        p.error("exclude: %s" % e)
     return args
 
 

@@ -1,0 +1,5 @@
+# Рабочие файлы: конфиг с паролями, состояние и лог
+ddos_detect.conf
+ddos_detect.state.json*
+ddos_detect.log
+__pycache__/
